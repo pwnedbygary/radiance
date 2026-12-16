@@ -131,7 +131,8 @@ export default function App() {
         </SidebarInset>
       </SidebarProvider>
       <KeyDialog />
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} fleet={f} />
+      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} fleet={f}
+        onRenamed={(oldName, newName) => { if (route.model === oldName) location.hash = hrefOf(newName, route.tab) }} />
     </TooltipProvider>
   )
 }

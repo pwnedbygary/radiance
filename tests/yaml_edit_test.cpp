@@ -159,3 +159,57 @@ TEST(yaml_edit_formats_durations) {
     CHECK_EQ(fleet::format_duration_ms(30000), std::string("30s"));
     CHECK_EQ(fleet::format_duration_ms(250), std::string("250ms"));
 }
+
+TEST(yaml_rename_model_updates_references_and_preserves_old_id_as_alias) {
+    const std::string text =
+        "models:\n"
+        "  qwen4-uncensored:\n"
+        "    model: /m/iq3r.rad\n"
+        "    aliases: [qwen4-uncensored-iq3r]\n"
+        "    metadata:\n"
+        "      display_name: Qwen IQ3R\n"
+        "  qwen4-uncensored-iq4r:\n"
+        "    model: /m/iq4r.rad\n"
+        "  qwen4:\n"
+        "    pool: [qwen4-uncensored, qwen4-uncensored-iq4r]\n"
+        "groups:\n"
+        "  quants:\n"
+        "    exclusive: [qwen4-uncensored, qwen4-uncensored-iq4r]\n";
+    std::string out, err;
+    REQUIRE_EQ(fleet::yaml_rename_model(text, "qwen4-uncensored", "qwen4-uncensored-iq3r", &out, &err), RAD_OK);
+    CHECK(has(out, "  qwen4-uncensored-iq3r:\n"));
+    CHECK(has(out, "    aliases: [qwen4-uncensored]\n"));
+    CHECK(has(out, "    pool: [qwen4-uncensored-iq3r, qwen4-uncensored-iq4r]\n"));
+    CHECK(has(out, "    exclusive: [qwen4-uncensored-iq3r, qwen4-uncensored-iq4r]\n"));
+    fleet::FleetConfig fc;
+    CHECK_EQ(fleet::parse(out, "x.yaml", &fc), RAD_OK);
+    const fleet::ModelEntry* m = fc.find("qwen4-uncensored-iq3r");
+    REQUIRE(m != nullptr);
+    CHECK_EQ(m->name, std::string("qwen4-uncensored-iq3r"));
+    CHECK_EQ(m->aliases.size(), 1u);
+    CHECK_EQ(m->aliases[0], std::string("qwen4-uncensored"));
+    CHECK(fc.find("qwen4-uncensored") == m);
+}
+
+TEST(yaml_rename_model_adds_old_alias_when_none_existed) {
+    const std::string text = "models:\n  a:\n    model: /m/a.rad\n  b:\n    model: /m/b.rad\n";
+    std::string out, err;
+    REQUIRE_EQ(fleet::yaml_rename_model(text, "a", "alpha", &out, &err), RAD_OK);
+    CHECK(has(out, "  alpha:\n    model: /m/a.rad\n    aliases: [a]\n  b:\n"));
+    fleet::FleetConfig fc;
+    CHECK_EQ(fleet::parse(out, "x.yaml", &fc), RAD_OK);
+    REQUIRE(fc.find("alpha") != nullptr);
+    CHECK(fc.find("a") == fc.find("alpha"));
+}
+
+TEST(yaml_rename_model_refuses_conflicts_and_block_lists) {
+    std::string out, err;
+    const std::string text = "models:\n  a:\n    model: /m/a.rad\n  b:\n    model: /m/b.rad\n    aliases: [bee]\n";
+    CHECK_EQ(fleet::yaml_rename_model(text, "a", "b", &out, &err), RAD_E_INVAL);
+    CHECK(has(err, "already exists"));
+    CHECK_EQ(fleet::yaml_rename_model(text, "a", "bee", &out, &err), RAD_E_INVAL);
+    CHECK(has(err, "already an alias"));
+    const std::string block = "models:\n  a:\n    model: /m/a.rad\n    aliases:\n      - old-a\n";
+    CHECK_EQ(fleet::yaml_rename_model(block, "a", "aa", &out, &err), RAD_E_INVAL);
+    CHECK(has(err, "block list"));
+}

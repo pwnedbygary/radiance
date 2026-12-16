@@ -25,6 +25,12 @@ struct YamlEdit {
     std::string value;  /* the scalar text to write, already validated by the caller */
 };
 
+/* Rename the model `from` to `to` under `models:`. Updates references in pool:, together: and
+ * exclusive: lists, removes `to` from the model's aliases if it was one, and keeps the old name as
+ * an alias so existing clients keep working. Returns RAD_OK or RAD_E_INVAL with *error. */
+int yaml_rename_model(const std::string& text, const std::string& from, const std::string& to,
+                      std::string* out, std::string* error);
+
 /* Apply `edits` in order to `text`. On success writes *out and returns RAD_OK. On failure leaves
  * *out untouched and returns RAD_E_INVAL, with *error saying which key could not be edited and
  * why. */
