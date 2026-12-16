@@ -168,6 +168,11 @@ struct FleetConfig {
      * model's max-num-seqs). Hot-reloaded and overridden per model via POST /admin/models/<name>/max-in-flight. */
     int64_t max_in_flight    = 0;
 
+    /* The `defaults:` policy as written (0/empty when absent), reported by /admin/fleet so the
+     * settings UI can show what models inherit. */
+    int64_t     defaults_ttl_ms = 0;
+    std::string defaults_park;
+
     std::vector<ModelEntry> models;
     std::vector<Group>      groups;
     /* Virtual names (VirtualEntry); the post-pass validates each pool member against the models. */

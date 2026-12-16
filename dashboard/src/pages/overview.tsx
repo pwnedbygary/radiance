@@ -2,6 +2,7 @@
 import { useMemo } from "react"
 import { Chart, Legend, type Line } from "@/components/chart"
 import { Empty, Kpi, Panel, PartBar, PartLegend, StateBadge, StateDot, STATE_OF_CODE, stateOf, type Part } from "@/components/bits"
+import { ModelPowerButton } from "@/components/settings"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { Fleet, FleetModel } from "@/lib/api"
@@ -97,7 +98,8 @@ export function Overview() {
               <TableHead className="text-right">Active</TableHead>
               <TableHead className="text-right">Loads</TableHead>
               <TableHead className="text-right">Parks</TableHead>
-              <TableHead className="pr-4 text-right">Last load</TableHead>
+              <TableHead className="text-right">Last load</TableHead>
+              <TableHead className="w-10 pr-4" />
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -144,12 +146,16 @@ export function Overview() {
                 <TableCell className="num text-right">{m.in_flight ? fNum(m.in_flight) : "–"}{m.waiting ? ` +${m.waiting}` : ""}</TableCell>
                 <TableCell className="num text-right">{fNum(m.loads)}</TableCell>
                 <TableCell className="num text-right">{fNum(m.parks)}</TableCell>
-                <TableCell className="num pr-4 text-right">{fin(m.load_seconds as number) ? fDur(m.load_seconds as number) : "–"}</TableCell>
+                <TableCell className="num text-right">{fin(m.load_seconds as number) ? fDur(m.load_seconds as number) : "–"}</TableCell>
+                <TableCell className="pr-4 text-right" onClick={(e) => e.stopPropagation()}>
+                  <ModelPowerButton model={m} compact />
+                </TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
       </Panel>
+
     </div>
   )
 }

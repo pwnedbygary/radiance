@@ -2,6 +2,7 @@
 #include "fleet/fleet.h"
 #include "fleet/broker.h"
 #include "fleet/caps_cache.h"
+#include "fleet/yaml_edit.h"
 #include "fleet/policy.h"
 #include "engine.h"
 #include "engine_hostmem.h"
@@ -649,6 +650,9 @@ private:
      * POST /admin/reload/check answers with it. */
     std::string check(const std::string& text, const std::string& origin, FleetConfig* out);
     std::string reload();
+    /* Validate `body` (model settings when `name` is non-empty, fleet settings otherwise), write
+     * the edits into the YAML file and reload. Returns "" on success or why nothing changed. */
+    std::string apply_settings(const std::string& name, const json& body);
     void   stop_all();
     void   add_routes();
     /* Whether `q`'s caller may reach the fleet's admin routes: everyone who pays the api key, or
@@ -1763,6 +1767,11 @@ int Fleet::park(Model& m, const std::map<int, int64_t>& want, const std::string&
      * the one moment a queue may be destroyed without risk. Four are left for its restore's own
      * streams (two a rank, a third where it runs a second lane). */
     (void)trim_quiet_queues(m, m.cards, queue_keep_, "parked");
+    /* Give the decommitted chunks' device handles back to the driver rather than keeping them as
+     * spare handles: Park is asked to free VRAM, and another process cannot use a spare this
+     * process still holds (an outside monitor sees it as used, correctly). Restore allocates
+     * handles again. */
+    trim_spares(m.cards);
     if (got.host > 0) start_spill(m);
     return short_of ? 0 : 1;
 }
@@ -1830,8 +1839,11 @@ bool Fleet::unload(Model& m, int64_t drain_ms, const std::string& why) {
         if (card_empty(c, &m)) empty_cards.push_back(c);
         else parked_cards.push_back(c);
     }
+    /* Cached device handles go back on every card this model held, not only empty ones: a parked
+     * model beside it keeps its chunks as spare handles, which count as free in the fleet's figure
+     * but still occupy the card for every other process until given back. */
+    if (!was_on.empty()) trim_spares(was_on);
     if (!empty_cards.empty()) {
-        trim_spares(empty_cards);
         (void)trim_quiet_queues(m, empty_cards, 0, "unloaded");
     }
     if (!parked_cards.empty())
@@ -3434,6 +3446,127 @@ std::string Fleet::reload() {
     return "";
 }
 
+std::string Fleet::apply_settings(const std::string& name, const json& body) {
+    /* The file is the source of truth: edits are spliced into it, checked with the same rules a
+     * reload uses, and only then written; a reload that still fails puts the old bytes back. */
+    constexpr int64_t kMaxSeconds = 315360000;  /* ten years */
+    auto seconds = [](const json& j, int64_t max, int64_t* out) {
+        if (j.is_number_unsigned()) {
+            const uint64_t u = j.get<uint64_t>();
+            if (u > (uint64_t)max) return false;
+            *out = (int64_t)u;
+            return true;
+        }
+        if (!j.is_number_integer()) return false;
+        const int64_t v = j.get<int64_t>();
+        if (v < 0 || v > max) return false;
+        *out = v;
+        return true;
+    };
+    auto park = [](const json& j, std::string* out) {
+        if (!j.is_string()) return false;
+        const std::string v = j.get<std::string>();
+        if (v != "unload" && v != "ram" && v != "disk") return false;
+        *out = v;
+        return true;
+    };
+    std::vector<YamlEdit> edits;
+    if (!name.empty()) {
+        bool known = false;
+        for (const std::string& n : front_.names()) known |= (n == name);
+        if (!known) return "no model '" + name + "' is configured";
+        if (front_.is_virtual(name)) return "'" + name + "' is a virtual id: settings apply to its members";
+        for (auto it = body.begin(); it != body.end(); ++it) {
+            const std::string& k = it.key();
+            YamlEdit e{ YamlEdit::Section::Models, name, k, "" };
+            if (k == "ttl_seconds") {
+                int64_t s = 0;
+                if (!seconds(*it, kMaxSeconds, &s))
+                    return "ttl_seconds must be a whole number of seconds in [0, " +
+                           std::to_string(kMaxSeconds) + "]";
+                e.key = "ttl";
+                e.value = format_duration_ms(s * 1000);
+            } else if (k == "park") {
+                if (!park(*it, &e.value)) return "park must be unload, ram or disk";
+            } else if (k == "pin") {
+                if (!it->is_boolean()) return "pin must be true or false";
+                e.value = it->get<bool>() ? "true" : "false";
+            } else if (k == "priority") {
+                if (it->is_number_unsigned()) {
+                    const uint64_t u = it->get<uint64_t>();
+                    if (u > 1000000) return "priority must be in [-1000000, 1000000]";
+                    e.value = std::to_string(u);
+                } else if (it->is_number_integer()) {
+                    const int64_t v = it->get<int64_t>();
+                    if (v < -1000000 || v > 1000000) return "priority must be in [-1000000, 1000000]";
+                    e.value = std::to_string(v);
+                } else {
+                    return "priority must be a whole number";
+                }
+            } else {
+                return "no model setting '" + k + "'; use ttl_seconds, park, pin or priority";
+            }
+            edits.push_back(std::move(e));
+        }
+    } else {
+        for (auto it = body.begin(); it != body.end(); ++it) {
+            const std::string& k = it.key();
+            YamlEdit e{ YamlEdit::Section::Defaults, "", k, "" };
+            if (k == "default_ttl_seconds") {
+                int64_t s = 0;
+                if (!seconds(*it, kMaxSeconds, &s))
+                    return "default_ttl_seconds must be a whole number of seconds in [0, " +
+                           std::to_string(kMaxSeconds) + "]";
+                e.key = "ttl";
+                e.value = format_duration_ms(s * 1000);
+            } else if (k == "default_park") {
+                if (!park(*it, &e.value)) return "default_park must be unload, ram or disk";
+                e.key = "park";
+            } else if (k == "swap_hold_seconds") {
+                int64_t s = 0;
+                if (!seconds(*it, kMaxSeconds, &s))
+                    return "swap_hold_seconds must be a whole number of seconds in [0, " +
+                           std::to_string(kMaxSeconds) + "]";
+                e.section = YamlEdit::Section::Scheduler;
+                e.key = "swap-hold";
+                e.value = format_duration_ms(s * 1000);
+            } else if (k == "drain_timeout_seconds") {
+                int64_t s = 0;
+                if (!seconds(*it, kMaxSeconds, &s))
+                    return "drain_timeout_seconds must be a whole number of seconds in [0, " +
+                           std::to_string(kMaxSeconds) + "]";
+                e.section = YamlEdit::Section::Scheduler;
+                e.key = "drain-timeout";
+                e.value = format_duration_ms(s * 1000);
+            } else {
+                return "no fleet setting '" + k +
+                       "'; use default_ttl_seconds, default_park, swap_hold_seconds or drain_timeout_seconds";
+            }
+            edits.push_back(std::move(e));
+        }
+    }
+    if (edits.empty()) return "no settings given";
+    std::string text;
+    if (!read_file_bytes(fc_.path, &text))
+        return "cannot read " + fc_.path + ": " + std::strerror(errno);
+    std::string next, err;
+    if (yaml_edit(text, edits, &next, &err) != RAD_OK) return err;
+    FleetConfig nf;
+    if (const std::string why = check(next, fc_.path, &nf); !why.empty())
+        return "the configuration would be refused: " + why;
+    for (const auto& mp : models_)
+        if (mp->op.load() != kIdle)
+            return "model '" + mp->entry.name + "' is busy; retry once it finishes";
+    if (write_file_atomic(fc_.path, next) != RAD_OK)
+        return "cannot write " + fc_.path + ": " + std::strerror(errno);
+    if (const std::string why = reload(); !why.empty()) {
+        (void)write_file_atomic(fc_.path, text);
+        (void)reload();
+        return "reload refused: " + why;
+    }
+    return "";
+}
+
 std::string Fleet::describe(const std::string& name) {
     std::lock_guard<std::mutex> lk(mu_);
     for (auto& mp : models_) {
@@ -3507,7 +3640,8 @@ std::string Fleet::describe(const std::string& name) {
         j["loads"] = m.loads;
         j["unloads"] = m.unloads;
         if (m.load_s > 0) j["load_seconds"] = m.load_s;
-        if (m.entry.ttl_ms > 0) j["ttl_seconds"] = (double)m.entry.ttl_ms / 1000.0;
+        /* Always present: 0 means the idle timeout is off (never unload). */
+        j["ttl_seconds"] = (double)m.entry.ttl_ms / 1000.0;
         if (!m.error.empty()) j["error"] = m.error;
         return j.dump();
     }
@@ -3708,6 +3842,7 @@ json Fleet::status(bool probe_idle_cards) {
         if (!j.is_object()) j = json::object();
         const server::Front::Activity a = front_.activity(n);
         j["id"] = n;
+        if (front_.is_virtual(n)) j["virtual"] = true;
         j["state"] = server::Front::state_name(a.state);
         j["in_flight"] = a.leases;
         j["waiting"] = a.waiting;
@@ -3794,8 +3929,17 @@ json Fleet::status(bool probe_idle_cards) {
             if (m->engine && m->parked && m->filled >= 0) fill += dev_page_fillable(m->engine->owner());
         warm["drive_only_bytes"] = fill;
     }
+    json settings = json::object();
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        settings["default_ttl_seconds"] = (double)fc_.defaults_ttl_ms / 1000.0;
+        settings["default_park"] = fc_.defaults_park;
+        settings["swap_hold_seconds"] = (double)fc_.swap_hold_ms / 1000.0;
+        settings["drain_timeout_seconds"] = (double)fc_.drain_timeout_ms / 1000.0;
+    }
     return json{ { "version", RAD_VERSION }, { "uptime_s", secs_since(started_) }, { "models", models },
-                { "cards", cards }, { "groups", groups }, { "host", host }, { "warm_up", warm } };
+                { "cards", cards }, { "groups", groups }, { "host", host }, { "warm_up", warm },
+                { "settings", settings } };
 }
 
 bool Fleet::operator_ok(const server::HttpRequest& q) const {
@@ -3849,6 +3993,36 @@ void Fleet::add_routes() {
             return { false, "still running" };
         return { true, fu.get() };
     };
+    /* Settings: edit the YAML the process was started with, then reload. The file is mounted
+     * from the host, so what is saved here survives container recreation and reboot. */
+    front_.route("POST", "/admin/models/:name/settings",
+                 [this, guard, ok, bad, run_cmd](const server::HttpRequest& q) {
+        if (auto g = guard(q)) return *g;
+        if (q.body.size() > 4096) return bad(q, 400, "request body too large");
+        const json body = json::parse(q.body, nullptr, false);
+        if (body.is_discarded() || !body.is_object())
+            return bad(q, 400, "body must be a JSON object of settings");
+        const std::string name = q.param("name");
+        const auto r = run_cmd([this, name, body] { return apply_settings(name, body); }, 3600000);
+        if (!r.first) return bad(q, 503, "server is stopping");
+        if (!r.second.empty()) return bad(q, 400, r.second);
+        json j = json::parse(describe(name), nullptr, false);
+        if (!j.is_object()) j = json::object();
+        j["id"] = name;
+        return ok(j);
+    });
+    front_.route("POST", "/admin/settings", [this, guard, ok, bad, run_cmd](const server::HttpRequest& q) {
+        if (auto g = guard(q)) return *g;
+        if (q.body.size() > 4096) return bad(q, 400, "request body too large");
+        const json body = json::parse(q.body, nullptr, false);
+        if (body.is_discarded() || !body.is_object())
+            return bad(q, 400, "body must be a JSON object of settings");
+        const auto r = run_cmd([this, body] { return apply_settings("", body); }, 3600000);
+        if (!r.first) return bad(q, 503, "server is stopping");
+        if (!r.second.empty()) return bad(q, 400, r.second);
+        return ok(json{ { "ok", true } });
+    });
+
     front_.route("POST", "/admin/models/:name/:action",
                  [this, guard, ok, bad, run_cmd](const server::HttpRequest& q) {
         if (auto g = guard(q)) return *g;
@@ -3894,7 +4068,8 @@ void Fleet::add_routes() {
         }
         if (action == "unload" || action == "park") {
             const bool unl = action == "unload";
-            const auto r = run_cmd([this, name, unl] {
+            auto state = std::make_shared<std::string>(unl ? "cold" : "parked");
+            const auto r = run_cmd([this, name, unl, state] {
                 Model* m = find(name);
                 if (!m || !m->engine) return std::string(unl ? "" : "not loaded");
                 if (m->entry.pin) return std::string("pinned");
@@ -3908,8 +4083,20 @@ void Fleet::add_routes() {
                 if (unl) {
                     if (!unload(*m, fc_.drain_timeout_ms, "asked by the admin route"))
                         res = "device fence prevents unload; memory remains owned";
+                    *state = "cold";
                 }
-                else if (!m->parked && park(*m, {}, "asked by the admin route") < 0) res = "could not park (see the log)";
+                else if (!m->parked) {
+                    /* An explicit park obeys the model's policy: with `park: unload` (or a park
+                     * the fleet declines, as eviction does) it frees the model completely. */
+                    if (m->entry.park.ram != ParkSpec::Ram::Never &&
+                        park(*m, {}, "asked by the admin route") >= 0) {
+                        *state = "parked";
+                    } else if (!unload(*m, fc_.drain_timeout_ms, "asked by the admin route")) {
+                        res = "device fence prevents unload; memory remains owned";
+                    } else {
+                        *state = "cold";
+                    }
+                }
                 m->op.store(kIdle);
                 return res;
             }, view().drain_timeout_ms + 120000);
@@ -3917,7 +4104,7 @@ void Fleet::add_routes() {
                 return server::HttpResponse::json_body(202, json({ { "id", name }, { "state", unl ? "unloading" : "parking" } }).dump());
             if (r.second == "pinned") return bad(q, 409, "model '" + name + "' is pinned; unpin it first");
             if (!r.second.empty()) return bad(q, 409, "model '" + name + "': " + r.second);
-            return ok({ { "id", name }, { "state", unl ? "cold" : "parked" } });
+            return ok({ { "id", name }, { "state", *state } });
         }
         if (action == "pin" || action == "unpin") {
             const bool pin = action == "pin";

@@ -899,8 +899,16 @@ int Reader::run(FleetConfig* out) {
     if (!models) return fail(doc, "no models: section; the file must name at least one model");
 
     std::vector<Item> base;
-    if (defaults)
+    if (defaults) {
         if (int s = read_model_keys(*defaults, true, &base); s < 0) return s;
+        for (const Item& it : base) {
+            if (it.key == "ttl") {
+                if (int s = duration(it, &out->defaults_ttl_ms); s < 0) return s;
+            } else if (it.key == "park" && scalar(it.node)) {
+                out->defaults_park = str(it.node.val());
+            }
+        }
+    }
 
     std::vector<Item> entries;
     if (int s = children(models->node, models->path, &entries); s < 0) return s;
@@ -1240,7 +1248,7 @@ void print_reference(FILE* to) {
         "    preload: auto|true|false           load before the listener opens (auto: pinned or lone model)\n"
         "    cards: all | [N, ...]              the cards this model may be placed on (all)\n"
         "    plugin-options: {PLUGIN: {KEY: VALUE, ...}}  plugin settings for this model, over the server-wide ones\n"
-        "    ttl: DURATION                      park after this long without requests\n"
+        "    ttl: DURATION                      park after this long without requests (0: never)\n"
         "    flex: true|false | {kv: {min-tokens, max-tokens, weight}, experts: {min-mib, max-mib}}\n"
         "    park: ram|disk|unload | {vram: none|statics|MIB, ram: required|allowed|never, restore: auto|full|live}\n");
     print_keys(to, model, "    ");
