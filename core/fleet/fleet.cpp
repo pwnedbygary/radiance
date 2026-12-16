@@ -1767,6 +1767,11 @@ int Fleet::park(Model& m, const std::map<int, int64_t>& want, const std::string&
      * the one moment a queue may be destroyed without risk. Four are left for its restore's own
      * streams (two a rank, a third where it runs a second lane). */
     (void)trim_quiet_queues(m, m.cards, queue_keep_, "parked");
+    /* Give the decommitted chunks' device handles back to the driver rather than keeping them as
+     * spare handles: Park is asked to free VRAM, and another process cannot use a spare this
+     * process still holds (an outside monitor sees it as used, correctly). Restore allocates
+     * handles again. */
+    trim_spares(m.cards);
     if (got.host > 0) start_spill(m);
     return short_of ? 0 : 1;
 }
@@ -1834,8 +1839,11 @@ bool Fleet::unload(Model& m, int64_t drain_ms, const std::string& why) {
         if (card_empty(c, &m)) empty_cards.push_back(c);
         else parked_cards.push_back(c);
     }
+    /* Cached device handles go back on every card this model held, not only empty ones: a parked
+     * model beside it keeps its chunks as spare handles, which count as free in the fleet's figure
+     * but still occupy the card for every other process until given back. */
+    if (!was_on.empty()) trim_spares(was_on);
     if (!empty_cards.empty()) {
-        trim_spares(empty_cards);
         (void)trim_quiet_queues(m, empty_cards, 0, "unloaded");
     }
     if (!parked_cards.empty())
