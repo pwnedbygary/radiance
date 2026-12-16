@@ -653,6 +653,9 @@ private:
     /* Validate `body` (model settings when `name` is non-empty, fleet settings otherwise), write
      * the edits into the YAML file and reload. Returns "" on success or why nothing changed. */
     std::string apply_settings(const std::string& name, const json& body);
+    /* Rename a model in the YAML file (updating pool/group references and keeping the old id as
+     * an alias), then reload. Returns "" on success or why nothing changed. */
+    std::string apply_rename(const std::string& old_name, const std::string& new_name);
     void   stop_all();
     void   add_routes();
     /* Whether `q`'s caller may reach the fleet's admin routes: everyone who pays the api key, or
@@ -3567,6 +3570,35 @@ std::string Fleet::apply_settings(const std::string& name, const json& body) {
     return "";
 }
 
+std::string Fleet::apply_rename(const std::string& old_name, const std::string& new_name) {
+    bool known = false;
+    for (const std::string& n : front_.names()) known |= (n == old_name);
+    if (!known) return "no model '" + old_name + "' is configured";
+    if (front_.is_virtual(old_name)) return "'" + old_name + "' is a virtual id: rename its members instead";
+    if (!valid_name(new_name))
+        return "a model name must be non-empty and hold no ':', whitespace or control characters";
+    if (new_name == old_name) return "the new name is the model's current name";
+    std::string text;
+    if (!read_file_bytes(fc_.path, &text))
+        return "cannot read " + fc_.path + ": " + std::strerror(errno);
+    std::string next, err;
+    if (yaml_rename_model(text, old_name, new_name, &next, &err) != RAD_OK) return err;
+    FleetConfig nf;
+    if (const std::string why = check(next, fc_.path, &nf); !why.empty())
+        return "the configuration would be refused: " + why;
+    for (const auto& mp : models_)
+        if (mp->op.load() != kIdle)
+            return "model '" + mp->entry.name + "' is busy; retry once it finishes";
+    if (write_file_atomic(fc_.path, next) != RAD_OK)
+        return "cannot write " + fc_.path + ": " + std::strerror(errno);
+    if (const std::string why = reload(); !why.empty()) {
+        (void)write_file_atomic(fc_.path, text);
+        (void)reload();
+        return "reload refused: " + why;
+    }
+    return "";
+}
+
 std::string Fleet::describe(const std::string& name) {
     std::lock_guard<std::mutex> lk(mu_);
     for (auto& mp : models_) {
@@ -3993,6 +4025,25 @@ void Fleet::add_routes() {
             return { false, "still running" };
         return { true, fu.get() };
     };
+    front_.route("POST", "/admin/models/:name/rename",
+                 [this, guard, ok, bad, run_cmd](const server::HttpRequest& q) {
+        if (auto g = guard(q)) return *g;
+        if (q.body.size() > 4096) return bad(q, 400, "request body too large");
+        const json body = json::parse(q.body, nullptr, false);
+        if (body.is_discarded() || !body.is_object() || !body.contains("name") ||
+            !body["name"].is_string())
+            return bad(q, 400, "body must be a JSON object with a string `name`");
+        const std::string old_name = q.param("name");
+        const std::string new_name = body["name"].get<std::string>();
+        const auto r = run_cmd([this, old_name, new_name] { return apply_rename(old_name, new_name); },
+                               3600000);
+        if (!r.first) return bad(q, 503, "server is stopping");
+        if (!r.second.empty()) return bad(q, 400, r.second);
+        json j = json::parse(describe(new_name), nullptr, false);
+        if (!j.is_object()) j = json::object();
+        j["id"] = new_name;
+        return ok(j);
+    });
     /* Settings: edit the YAML the process was started with, then reload. The file is mounted
      * from the host, so what is saved here survives container recreation and reboot. */
     front_.route("POST", "/admin/models/:name/settings",

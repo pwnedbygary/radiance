@@ -10,7 +10,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { Fleet, FleetModel } from "@/lib/api"
 import { cn } from "@/lib/utils"
-import { PARK_CHOICES, fTtl, modelAction, parkMode, saveFleetSettings, saveModelSettings, ttlChoices, useAction } from "@/lib/settings"
+import { PARK_CHOICES, fTtl, modelAction, parkMode, renameModel, saveFleetSettings, saveModelSettings, ttlChoices, useAction } from "@/lib/settings"
 
 const BUSY_STATES = new Set(["loading", "restoring", "waiting"])
 
@@ -170,10 +170,18 @@ function NumberSetting({ label, value, unit, onSave }: { label: string; value: n
   )
 }
 
-function ModelSettings({ model }: { model: FleetModel }) {
+function ModelSettings({ model, onRenamed }: { model: FleetModel; onRenamed: (oldName: string, newName: string) => void }) {
   const { busy, error, setError, run } = useAction()
   const [priority, setPriority] = useState(String(model.priority ?? 0))
+  const [name, setName] = useState(model.id)
   useEffect(() => { setPriority(String(model.priority ?? 0)) }, [model.priority])
+  useEffect(() => { setName(model.id) }, [model.id])
+  const saveName = async () => {
+    const next = name.trim()
+    if (!next || next === model.id) return
+    const ok = await run(() => renameModel(model.id, next))
+    if (ok) onRenamed(model.id, next)
+  }
   const ttl = model.ttl_seconds ?? 0
   const ttlOpts = ttlChoices(ttl)
   const park = parkMode(model.park)
@@ -193,6 +201,13 @@ function ModelSettings({ model }: { model: FleetModel }) {
         <span className="text-xs text-muted-foreground">{fTtl(ttl) === "Never" ? "stays loaded" : `unloads after ${fTtl(ttl)} idle`}</span>
       </div>
       <div className="flex flex-col divide-y divide-border rounded-xl border bg-card px-4">
+        <Row label="Model ID" hint="Renaming updates pool and group references; the old id stays as an alias">
+          <div className="flex items-center gap-1.5">
+            <Input value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void saveName() }}
+              className="h-8 w-56 font-mono text-xs" disabled={busy} aria-label="Model ID" />
+            <Button variant="outline" size="sm" disabled={busy || !name.trim() || name.trim() === model.id} onClick={() => void saveName()}>Rename</Button>
+          </div>
+        </Row>
         <Row label="Unload after idle" hint="Unload or park after this long with no requests">
           <ToggleGroup value={[String(ttl)]} onValueChange={(v) => { if (v.length) void save({ ttl_seconds: Number(v[v.length - 1]) }) }} variant="outline" size="sm">
             {ttlOpts.map(([s, label]) => (
@@ -270,13 +285,14 @@ function FleetSettings({ fleet }: { fleet: Fleet | null }) {
 }
 
 /** The settings modal: fleet defaults and scheduler on one page, each model's policy on its own. */
-export function SettingsDialog({ open, onOpenChange, fleet }: { open: boolean; onOpenChange: (v: boolean) => void; fleet: Fleet | null }) {
+export function SettingsDialog({ open, onOpenChange, fleet, onRenamed }: { open: boolean; onOpenChange: (v: boolean) => void; fleet: Fleet | null; onRenamed?: (oldName: string, newName: string) => void }) {
   const models = (fleet?.models ?? []).filter((m) => !m.virtual && !m.adapter)
   const [section, setSection] = useState("fleet")
-  useEffect(() => {
-    if (section !== "fleet" && !models.some((m) => m.id === section)) setSection("fleet")
-  }, [models, section])
   const active = section === "fleet" ? null : models.find((m) => m.id === section)
+  const handleRenamed = (oldName: string, newName: string) => {
+    setSection(newName)
+    onRenamed?.(oldName, newName)
+  }
   const navClass = (on: boolean) => cn(
     "w-full rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
     on ? "bg-accent font-medium text-accent-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -300,7 +316,7 @@ export function SettingsDialog({ open, onOpenChange, fleet }: { open: boolean; o
             ))}
           </aside>
           <section className="min-w-0 flex-1 overflow-y-auto p-5 pr-8">
-            {active ? <ModelSettings model={active} /> : <FleetSettings fleet={fleet} />}
+            {active ? <ModelSettings model={active} onRenamed={handleRenamed} /> : <FleetSettings fleet={fleet} />}
             <p className="mt-5 text-xs text-muted-foreground">Changes are written to <span className="font-mono">radiance.yaml</span> and applied immediately.</p>
           </section>
         </div>

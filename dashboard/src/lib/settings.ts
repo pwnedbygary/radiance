@@ -45,6 +45,14 @@ export async function saveModelSettings(model: string, body: Record<string, unkn
   })
 }
 
+export async function renameModel(model: string, name: string): Promise<unknown> {
+  return api(`admin/models/${encodeURIComponent(model)}/rename`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  })
+}
+
 export async function saveFleetSettings(body: Record<string, unknown>): Promise<unknown> {
   return api("admin/settings", {
     method: "POST",
