@@ -131,7 +131,7 @@ All fleet admin endpoints require loopback access or a valid API key. The per-mo
 | `POST /admin/max-in-flight` | Set live global concurrency cap (`{"max_in_flight": N}`, `0` clears) |
 | `POST /admin/prefix-cache/save` | Dump resident prefix cache and checkpoints to disk on demand |
 | `POST /admin/models/:name/load` | Explicitly load a model |
-| `POST /admin/models/:name/park` | Park a resident model |
+| `POST /admin/models/:name/park` | Park a resident model; with `park: unload` (or a park the fleet declines) it unloads the model instead, as idle eviction does |
 | `POST /admin/models/:name/unload` | Unload a model and free its resources |
 | `POST /admin/models/:name/pin` | Pin a model so the scheduler never evicts it |
 | `POST /admin/models/:name/unpin` | Remove pin |

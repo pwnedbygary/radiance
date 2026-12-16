@@ -32,7 +32,7 @@ export function ttlChoices(current: number | undefined): [number, string][] {
   return out
 }
 
-export async function modelAction(model: string, action: "load" | "unload" | "pin" | "unpin"): Promise<unknown> {
+export async function modelAction(model: string, action: "load" | "unload" | "park" | "pin" | "unpin"): Promise<unknown> {
   const wait = action === "load" ? "?wait=0" : ""
   return api(`admin/models/${encodeURIComponent(model)}/${action}${wait}`, { method: "POST" })
 }

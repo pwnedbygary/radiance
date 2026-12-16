@@ -4060,7 +4060,8 @@ void Fleet::add_routes() {
         }
         if (action == "unload" || action == "park") {
             const bool unl = action == "unload";
-            const auto r = run_cmd([this, name, unl] {
+            auto state = std::make_shared<std::string>(unl ? "cold" : "parked");
+            const auto r = run_cmd([this, name, unl, state] {
                 Model* m = find(name);
                 if (!m || !m->engine) return std::string(unl ? "" : "not loaded");
                 if (m->entry.pin) return std::string("pinned");
@@ -4074,8 +4075,20 @@ void Fleet::add_routes() {
                 if (unl) {
                     if (!unload(*m, fc_.drain_timeout_ms, "asked by the admin route"))
                         res = "device fence prevents unload; memory remains owned";
+                    *state = "cold";
                 }
-                else if (!m->parked && park(*m, {}, "asked by the admin route") < 0) res = "could not park (see the log)";
+                else if (!m->parked) {
+                    /* An explicit park obeys the model's policy: with `park: unload` (or a park
+                     * the fleet declines, as eviction does) it frees the model completely. */
+                    if (m->entry.park.ram != ParkSpec::Ram::Never &&
+                        park(*m, {}, "asked by the admin route") >= 0) {
+                        *state = "parked";
+                    } else if (!unload(*m, fc_.drain_timeout_ms, "asked by the admin route")) {
+                        res = "device fence prevents unload; memory remains owned";
+                    } else {
+                        *state = "cold";
+                    }
+                }
                 m->op.store(kIdle);
                 return res;
             }, view().drain_timeout_ms + 120000);
@@ -4083,7 +4096,7 @@ void Fleet::add_routes() {
                 return server::HttpResponse::json_body(202, json({ { "id", name }, { "state", unl ? "unloading" : "parking" } }).dump());
             if (r.second == "pinned") return bad(q, 409, "model '" + name + "' is pinned; unpin it first");
             if (!r.second.empty()) return bad(q, 409, "model '" + name + "': " + r.second);
-            return ok({ { "id", name }, { "state", unl ? "cold" : "parked" } });
+            return ok({ { "id", name }, { "state", *state } });
         }
         if (action == "pin" || action == "unpin") {
             const bool pin = action == "pin";

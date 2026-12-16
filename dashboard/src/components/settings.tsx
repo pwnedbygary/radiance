@@ -1,7 +1,7 @@
 // Model actions and the settings dialog. Small controls over the fleet's admin routes; every write
 // lands in radiance.yaml and reloads, so the values shown come straight back from /history.
 import { useEffect, useState, type ReactNode } from "react"
-import { LoaderCircle, Play, Power } from "lucide-react"
+import { LoaderCircle, Pause, Play, Power } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
@@ -14,58 +14,86 @@ import { PARK_CHOICES, fTtl, modelAction, parkMode, saveFleetSettings, saveModel
 
 const BUSY_STATES = new Set(["loading", "restoring", "waiting"])
 
-/** Unload a resident model or load a cold/parked one, with a confirm dialog when requests are active. */
+/** Park, unload or load a model; asks first when requests are active. */
 export function ModelPowerButton({ model, compact = false }: { model: FleetModel; compact?: boolean }) {
   const { busy, error, run } = useAction()
-  const [confirm, setConfirm] = useState(false)
+  const [confirm, setConfirm] = useState<"park" | "unload" | null>(null)
   if (model.virtual) return null
-  const resident = model.state === "resident"
-  const loading = BUSY_STATES.has(model.state ?? "")
-  const closing = model.state === "closing"
+  const state = model.state ?? ""
+  const resident = state === "resident"
+  const parked = state === "parked"
+  const loading = BUSY_STATES.has(state)
+  const closing = state === "closing"
   const active = (model.in_flight ?? 0) + (model.waiting ?? 0) > 0
+  const doPark = () => run(() => modelAction(model.id, "park"))
   const doUnload = () => run(() => modelAction(model.id, "unload"))
   const doLoad = () => run(() => modelAction(model.id, "load"))
-  const spin = busy || closing
-  const icon = spin ? <LoaderCircle className="animate-spin" /> : resident ? <Power /> : <Play />
-  const label = resident ? (closing ? "Unloading…" : "Unload model") : loading ? "Loading…" : "Load model"
+  const click = (action: "park" | "unload") => {
+    if (active) setConfirm(action)
+    else if (action === "park") doPark()
+    else doUnload()
+  }
+  const disabled = busy || loading || closing
+  const spinning = busy || closing
+  const drainNote = active
+    ? `${model.in_flight ?? 0} active request${(model.in_flight ?? 0) === 1 ? "" : "s"} will drain first (up to the drain timeout). `
+    : ""
 
   const dialog = (
-    <Dialog open={confirm} onOpenChange={setConfirm}>
+    <Dialog open={confirm !== null} onOpenChange={(v) => { if (!v) setConfirm(null) }}>
       <DialogContent showCloseButton={false}>
         <DialogHeader>
-          <DialogTitle>Unload {model.id}?</DialogTitle>
+          <DialogTitle>{confirm === "park" ? "Park" : "Unload"} {model.id}?</DialogTitle>
           <DialogDescription>
-            {active
-              ? `${model.in_flight ?? 0} active request${(model.in_flight ?? 0) === 1 ? "" : "s"} will drain first (up to the drain timeout). `
-              : ""}
-            Its weights leave VRAM; the next request loads the model again.
+            {drainNote}
+            {confirm === "park"
+              ? "Its weights leave VRAM (parked to host memory or disk, or unloaded when its idle action is Unload). The next request restores or reloads it."
+              : "Its weights leave VRAM and host memory; the next request loads the model again."}
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-row justify-end gap-2">
-          <Button variant="outline" onClick={() => setConfirm(false)}>Cancel</Button>
-          <Button variant="destructive" disabled={busy} onClick={() => { setConfirm(false); void doUnload() }}>Unload</Button>
+          <Button variant="outline" onClick={() => setConfirm(null)}>Cancel</Button>
+          <Button variant={confirm === "unload" ? "destructive" : "default"} disabled={busy}
+            onClick={() => {
+              const action = confirm
+              setConfirm(null)
+              if (action === "park") void doPark()
+              else if (action === "unload") void doUnload()
+            }}>{confirm === "park" ? "Park" : "Unload"}</Button>
         </div>
       </DialogContent>
     </Dialog>
   )
 
+  const parkIcon = spinning ? <LoaderCircle className="animate-spin" /> : <Pause />
+  const unloadIcon = spinning ? <LoaderCircle className="animate-spin" /> : <Power />
+  const loadIcon = spinning ? <LoaderCircle className="animate-spin" /> : <Play />
+  const showPark = resident
+  const showUnload = resident || parked
+  const showLoad = !resident && !loading && !closing
+
   if (compact) {
+    const iconButton = (label: string, icon: ReactNode, fn: () => void, disabled: boolean) => (
+      <Tooltip>
+        <TooltipTrigger render={
+          <Button variant="ghost" size="icon-xs" disabled={disabled} aria-label={error ?? label}
+            onClick={(e) => { e.stopPropagation(); fn() }}>
+            {icon}
+          </Button>
+        } />
+        <TooltipContent>{error ?? label}</TooltipContent>
+      </Tooltip>
+    )
+    if (loading || closing) {
+      return <LoaderCircle className="size-3.5 animate-spin text-muted-foreground" />
+    }
     return (
       <>
-        <Tooltip>
-          <TooltipTrigger render={
-            <Button variant="ghost" size="icon-xs" disabled={busy || loading || closing}
-              aria-label={error ?? label}
-              onClick={(e) => {
-                e.stopPropagation()
-                if (resident) { if (active) setConfirm(true); else void doUnload() }
-                else void doLoad()
-              }}>
-              {icon}
-            </Button>
-          } />
-          <TooltipContent>{error ?? label}</TooltipContent>
-        </Tooltip>
+        <div className="flex items-center justify-end gap-0.5">
+          {showLoad && iconButton("Load model", loadIcon, () => void doLoad(), disabled)}
+          {showPark && iconButton("Park model", parkIcon, () => click("park"), disabled)}
+          {showUnload && iconButton("Unload model", unloadIcon, () => click("unload"), disabled)}
+        </div>
         {dialog}
       </>
     )
@@ -74,13 +102,30 @@ export function ModelPowerButton({ model, compact = false }: { model: FleetModel
   return (
     <>
       <div className="flex items-center gap-2">
-        <Button variant="outline" size="sm" disabled={busy || loading || closing}
-          onClick={() => {
-            if (resident) { if (active) setConfirm(true); else void doUnload() }
-            else void doLoad()
-          }}>
-          {icon}{label}
-        </Button>
+        {loading || closing ? (
+          <Button variant="outline" size="sm" disabled>
+            {spinning ? <LoaderCircle className="animate-spin" /> : <Play />}
+            {closing ? "Stopping…" : "Loading…"}
+          </Button>
+        ) : (
+          <>
+            {showLoad && (
+              <Button variant="outline" size="sm" disabled={disabled} onClick={() => void doLoad()}>
+                {loadIcon}Load model
+              </Button>
+            )}
+            {showPark && (
+              <Button variant="outline" size="sm" disabled={disabled} onClick={() => click("park")}>
+                {parkIcon}Park
+              </Button>
+            )}
+            {showUnload && (
+              <Button variant="outline" size="sm" disabled={disabled} onClick={() => click("unload")}>
+                {unloadIcon}Unload
+              </Button>
+            )}
+          </>
+        )}
         {error && <span className="max-w-64 truncate text-xs text-bad" title={error}>{error}</span>}
       </div>
       {dialog}
