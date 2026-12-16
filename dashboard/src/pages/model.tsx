@@ -1,5 +1,6 @@
 // One model: what it is and how it is doing, in four views.
 import { Empty, StateBadge } from "@/components/bits"
+import { ModelPowerButton } from "@/components/settings"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import type { FleetModel } from "@/lib/api"
 import { fBytes, fDur } from "@/lib/format"
@@ -35,6 +36,7 @@ export function ModelPage({ id, tab, model }: { id: string; tab: Tab; model: Fle
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <h1 className="text-xl font-semibold tracking-tight">{id}</h1>
           <StateBadge state={model?.state} doing={model?.doing} />
+          {model && <ModelPowerButton model={model} />}
           <span className="text-sm text-muted-foreground">
             {[model?.file, where, model?.state === "resident" && model.vram_bytes_per_card ? fBytes(model.vram_bytes_per_card) + " per accelerator" : null, s?.uptime_s ? "up " + fDur(s.uptime_s) : null].filter(Boolean).join(" · ")}
           </span>

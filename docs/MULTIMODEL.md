@@ -101,6 +101,7 @@ A `<stem>.metadata.json` beside an adapter's `<stem>.safetensors`, the file Comf
     embed:      {pool: [embed-gpu0, embed-gpu1], balance: true}
   ```
 - **Swap Hold (`scheduler.swap-hold`):** Prevents thrashing under mixed traffic by holding a model resident for at least `swap-hold` after serving a request before evicting it for another model.
+- **Idle Timeout (`ttl:`):** Unloads or parks a model after this long without requests (`ttl: 0` or omitted with no `defaults.ttl` means never; a pinned model is never evicted by TTL). `park: unload` frees VRAM completely; `ram` and `disk` keep a restorable copy.
 - **Live Concurrency Caps (`max-in-flight`):** Set globally under `scheduler.max-in-flight` (`1..4096`; omit for unlimited), or updated live at runtime via `POST /admin/max-in-flight` (global; `0` clears the cap) and `POST /admin/models/:name/max-in-flight` (per-model).
 - **Two Models on One Card:** Possible whenever the sum of fixed footprints fits in VRAM (`gpu-headroom-mib` respected) and `flex: true` is enabled so KV pools share the remaining card memory.
 - **Model Metadata (`metadata:`):** A mapping of your own keys on a model or virtual id, with any YAML values (scalars, lists, mappings). Its `/v1/models` cards, and its aliases' cards, carry it as a top-level `metadata` object, cold, parked or resident alike, so a client can keep display names and hints in the fleet file. Radiance never reads it, a change applies on reload without touching the engine, and it cannot be a default.
@@ -135,6 +136,8 @@ All fleet admin endpoints require loopback access or a valid API key. The per-mo
 | `POST /admin/models/:name/pin` | Pin a model so the scheduler never evicts it |
 | `POST /admin/models/:name/unpin` | Remove pin |
 | `POST /admin/models/:name/max-in-flight` | Set live concurrency cap (`{"max_in_flight": N}`) |
+| `POST /admin/models/:name/settings` | Save per-model policy into `radiance.yaml` and reload: `{"ttl_seconds": N}` (`0` = never), `{"park": "unload"\|"ram"\|"disk"}`, `{"pin": bool}`, `{"priority": N}` (any subset) |
+| `POST /admin/settings` | Save fleet defaults/scheduler policy into `radiance.yaml` and reload: `default_ttl_seconds`, `default_park`, `swap_hold_seconds`, `drain_timeout_seconds` |
 
 While a model loads, its `/admin/fleet` row and its card in `GET /v1/models` carry `load_progress`, for example `{"phase": "reading", "read_bytes": 21474836480, "total_bytes": 53687091200}`. `phase` is `preparing` (devices, kernels and the plan, before any weight is read), `reading` (its weights, from the container or a checkpoint) or `starting` (its cache and contexts, until it serves). `read_bytes` and `total_bytes` appear once the read is planned and stand still outside `reading`; from a checkpoint they count what is handed to the workers that read it, up to 4 GiB ahead of them. A model that is not loading has no `load_progress`.
 
@@ -145,3 +148,4 @@ While a model loads, its `/admin/fleet` row and its card in `GET /v1/models` car
 - A model's `tp` and `cards` assignment is fixed per YAML entry (a `tp: 2` entry will not dynamically shrink to `tp: 1` when one card is busy).
 - Changing `server.host`, `server.port`, `cards`, or `memory.queue-reserve` requires a process restart; `POST /admin/reload` updates `models:`, `defaults:`, `groups:` and tunable `scheduler:` keys.
 - In-flight requests are drained up to `scheduler.drain-timeout` before a model is evicted or unloaded.
+- The settings routes edit the YAML file in place (comments and layout preserved; keys missing from an entry are appended) and hot-reload, so the file must be writable by the process (a read-only Compose `configs:` mount refuses with an error). Flow-style entries (`{...}`), aliases and nested blocks such as a `park:` mapping are refused rather than rewritten; edit those in the file.

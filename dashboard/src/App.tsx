@@ -1,15 +1,16 @@
 // The shell: the models down the side, the chosen view beside them, and the controls that apply
 // to every view (the charts' window, the theme, the key of a server that asks for one).
 import { useEffect, useState } from "react"
-import { KeyRound, LayoutDashboard, Moon, Sun } from "lucide-react"
+import { KeyRound, LayoutDashboard, Moon, Settings, Sun } from "lucide-react"
 import { Logo } from "@/components/logo"
 import { StateDot, stateOf } from "@/components/bits"
+import { SettingsDialog } from "@/components/settings"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { TooltipProvider } from "@/components/ui/tooltip"
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { auth, type FleetModel } from "@/lib/api"
 import { useFetched } from "@/lib/fetched"
 import { fDur } from "@/lib/format"
@@ -23,6 +24,17 @@ export default function App() {
   const route = useRoute()
   const range = useRange()
   const theme = useTheme()
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault()
+        setSettingsOpen((v) => !v)
+      }
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [])
   const f = scope.live
   // A server without a key shows its fleet to its own machine only. From elsewhere the page is
   // the model the server answers with by default, as /server_info names it.
@@ -77,9 +89,21 @@ export default function App() {
             </SidebarGroup>
           </SidebarContent>
           <SidebarFooter>
-            <div className="num flex items-center justify-between px-2 pb-1 text-xs text-muted-foreground">
-              <span>{f ? `${f.version} · up ${fDur(f.uptime_s)}` : info?.server?.version ? info.server.version : "Connecting…"}</span>
-              {stale && <span className="text-warn">no answer</span>}
+            <div className="flex items-center justify-between gap-2 px-1 pb-1">
+              <Tooltip>
+                <TooltipTrigger render={
+                  <Button variant="ghost" size="icon-sm" aria-label="Settings" onClick={() => setSettingsOpen(true)}>
+                    <Settings />
+                  </Button>
+                } />
+                <TooltipContent side="top" align="start" className="flex items-center gap-2">
+                  Settings <span className="num text-muted-foreground">Ctrl + ,</span>
+                </TooltipContent>
+              </Tooltip>
+              <span className="num truncate px-1 text-xs text-muted-foreground">
+                {f ? `${f.version} · up ${fDur(f.uptime_s)}` : info?.server?.version ? info.server.version : "Connecting…"}
+                {stale && <span className="ml-1 text-warn">no answer</span>}
+              </span>
             </div>
           </SidebarFooter>
         </Sidebar>
@@ -107,6 +131,7 @@ export default function App() {
         </SidebarInset>
       </SidebarProvider>
       <KeyDialog />
+      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} fleet={f} />
     </TooltipProvider>
   )
 }

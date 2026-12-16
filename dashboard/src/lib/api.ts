@@ -24,6 +24,10 @@ export interface HistoryBody<Live> {
 export interface FleetModel {
   id: string; state: string; file?: string; aliases?: string[]
   priority?: number; pinned?: boolean; tp?: number; ttl_ms?: number
+  /** Idle timeout in seconds; 0 means never unload. */
+  ttl_seconds?: number
+  /** A virtual pool id routes to its members and has no engine of its own. */
+  virtual?: boolean
   parks?: number; restores?: number; loads?: number; unloads?: number
   in_flight?: number; waiting?: number
   cards?: number[]; vram_bytes_per_card?: number; parked_bytes_per_card?: number
@@ -47,6 +51,8 @@ export interface Fleet {
   groups: { name: string; kind: string; members: string[] }[]
   host: { budget_bytes?: number; copies_bytes?: number; held_bytes?: number; disk_tier?: string }
   warm_up: { queued?: number; loading?: string | null; drive_only_bytes?: number }
+  /** The file's fleet-wide defaults and scheduler policy, as written in radiance.yaml. */
+  settings?: { default_ttl_seconds?: number; default_park?: string; swap_hold_seconds?: number; drain_timeout_seconds?: number }
 }
 
 // What the page reads of each route's object. Every field read is declared here (the compiler
