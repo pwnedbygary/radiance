@@ -58,13 +58,17 @@ ctest --test-dir /home/garyb/radiance-build-host -R "fleet|yaml_edit|dashboard" 
 # Official upstream build script (full reproducible image; heavy)
 docker/build.sh
 
+# Local fork deployment: ROCm binary + derived radiance-local:<version>-ui image
+# (uses scripts/radiance-rocm-container-build.sh; PULL_BASE=1 refreshes the runtime image)
+scripts/build-local-radiance.sh
+
 # Live container check
 cd /home/garyb/radiance-compose
 docker compose -f tp1.yaml up -d --force-recreate
 docker logs --tail 50 radiance-tp1
 ```
 
-After engine code changes the running image must be rebuilt (ROCm container with FFmpeg 8.1.3 at `/opt/ffmpeg`, configure with `-DRAD_WITH_HIP=ON -DRAD_WITH_FFMPEG=ON -DRAD_GPU_TARGETS=gfx1201`, build target `radiance`, strip, copy into a derived image from `stilldeadcode/radiance:latest`). Update `RADIANCE_IMAGE` in `/home/garyb/radiance-compose/.env` if tagging a new image.
+After engine code changes the running image must be rebuilt with `scripts/build-local-radiance.sh` (ROCm container with FFmpeg 8.1.3 at `/opt/ffmpeg`, configure with `-DRAD_WITH_HIP=ON -DRAD_WITH_FFMPEG=ON -DRAD_GPU_TARGETS=gfx1201`, build target `radiance`, strip, copy into a derived image from `stilldeadcode/radiance:latest`). It writes `/home/garyb/radiance-build-docker/radiance` and tags `radiance-local:<version>-ui`. Update `RADIANCE_IMAGE` in `/home/garyb/radiance-compose/.env` if tagging a new image.
 
 ---
 
