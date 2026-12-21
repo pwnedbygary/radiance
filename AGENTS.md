@@ -37,7 +37,7 @@
 - **Engine build:** C++20 + HIP (ROCm 10.1), CMake + Ninja, g++-14. Host backend (`-DRAD_WITH_HIP=OFF`) works for unit tests.
 - **Local host cmake (when present):** `/tmp/opencode/cmake/bin/cmake`; host test build dir `/home/garyb/radiance-build-host`.
 - **Dashboard:** Node/npm in `dashboard/`. `npm ci && npm run embed` rebuilds `dashboard/dist/index.html`, writes `core/server/dashboard_page.h`, and updates `dashboard/THIRD-PARTY-LICENSES.txt`.
-- **Live container:** `radiance-local:2.11.0-ui` (upstream `stilldeadcode/radiance:latest` with our rebuilt `/opt/radiance/bin/radiance`), compose `/home/garyb/radiance-compose/tp1.yaml`, config source `/home/garyb/radiance-compose/config/radiance.yaml` mounted rw at `/etc/radiance/radiance.yaml`.
+- **Live container:** `radiance-local:2.12.0-ui` (upstream `stilldeadcode/radiance:latest` with our rebuilt `/opt/radiance/bin/radiance`), compose `/home/garyb/radiance-compose/tp1.yaml`, config source `/home/garyb/radiance-compose/config/radiance.yaml` mounted rw at `/etc/radiance/radiance.yaml`.
 - **Docker note:** the host's Docker bridge networking is broken; run one-off containers with `--network host`. The ROCm build image is `docker.io/rocm/dev-ubuntu-24.04:10.1.0-full`; ccache lives at `/home/garyb/radiance-ccache`.
 - **Data/temp:** `/tmp` is a 16 GiB tmpfs; keep build trees/additional artifacts on `/home` or `/tmp/opencode` only as appropriate. Never commit `build*/`, `node_modules/`, `dist/`, or generated model files.
 
