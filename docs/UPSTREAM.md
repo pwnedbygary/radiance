@@ -50,4 +50,4 @@ The workflow never pushes directly to `main`; merging the upstream-sync PR is al
 
 - Work on feature branches and merge them into `main` via pull requests; avoid force-pushing or rebasing `main`, which would rewrite the shared history and make upstream merges harder.
 - Keep our changes in separate, focused commits; when upstream changes overlap, resolve conflicts by keeping the fork's behaviour and adapting to upstream's new APIs.
-- After merging upstream engine changes, rebuild the local image (`radiance-local:2.12.0-ui` or a new tag) and update `RADIANCE_IMAGE` in `/home/garyb/radiance-compose/.env`.
+- After merging upstream engine changes, rebuild the local image with `scripts/build-local-radiance.sh` (`radiance-local:<version>-ui`) and update `RADIANCE_IMAGE` in `/home/garyb/radiance-compose/.env`.
