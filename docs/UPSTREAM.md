@@ -1,6 +1,6 @@
 # Tracking Codeberg upstream
 
-This GitHub repository is a fork of [StillDeadcode/radiance on Codeberg](https://codeberg.org/StillDeadcode/radiance). The histories are shared (our `main` contains upstream's `45bdf760` Radiance 2.12.0, `127f1647` Radiance 2.11.0, `666dc202` Radiance 2.10.0 and `acd90986` Radiance 2.9.0 as ancestors), so upstream commits can be merged in at any time without losing our changes.
+This GitHub repository is a fork of [StillDeadcode/radiance on Codeberg](https://codeberg.org/StillDeadcode/radiance). The histories are shared (our `main` contains upstream's `fdf733d9` Radiance 2.13.0, `60883f88` Radiance 2.12.1, `45bdf760` Radiance 2.12.0, `127f1647` Radiance 2.11.0, `666dc202` Radiance 2.10.0 and `acd90986` Radiance 2.9.0 as ancestors), so upstream commits can be merged in at any time without losing our changes.
 
 ## Remotes
 
