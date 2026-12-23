@@ -130,9 +130,13 @@ const char* const kTemplateOwnNames[] = {
 };
 
 /* --chat-template-kwargs: a JSON object, or @FILE holding one, merged key by key into `out`. */
-bool parse_template_kwargs(const char* v, std::map<std::string, std::string>* out) {
+bool parse_template_kwargs(const char* v, std::map<std::string, std::string>* out, bool dry_run) {
     std::string text = v, src = "--chat-template-kwargs";
     if (!text.empty() && text[0] == '@') {
+        if (dry_run) {
+            RAD_ERR("--chat-template-kwargs @FILE cannot be read during dry-run validation");
+            return false;
+        }
         const std::string path = text.substr(1);
         if (!read_file_bytes(path, &text)) {
             RAD_ERR("--chat-template-kwargs %s: cannot read %s", v, path.c_str());
@@ -140,7 +144,8 @@ bool parse_template_kwargs(const char* v, std::map<std::string, std::string>* ou
         }
         src += " " + path;
     }
-    const Json j = Json::parse(text, nullptr, false);
+    bool over = false, deep = false;
+    const Json j = Json::parse_container(text, &over, &deep);
     if (j.is_discarded() || !j.is_object()) {
         RAD_ERR("%s takes a JSON object, such as '{\"enable_thinking\": false}'", src.c_str());
         return false;
@@ -191,6 +196,7 @@ std::string joined_ints(const std::vector<int>& v) {
 
 struct ParseCtx {
     bool pool_all = false;   /* --host-pool-mib was given: split among the ranks at the end */
+    bool dry_run  = false;   /* untrusted validation: skip host @FILE reads, stat() and getenv() */
 };
 
 using ParseFn = std::function<bool(const char* flag, const char* v, Config* c, ParseCtx* ctx)>;
@@ -521,8 +527,12 @@ bool parse_draft_verify(const char*, const char* v, Config* c, ParseCtx*) {
     return true;
 }
 
-bool parse_api_key_env(const char*, const char* v, Config* c, ParseCtx*) {
+bool parse_api_key_env(const char*, const char* v, Config* c, ParseCtx* ctx) {
     if (!*v) { RAD_ERR("--api-key-env takes the name of an environment variable"); return false; }
+    if (ctx && ctx->dry_run) {
+        c->api_key_env = v;
+        return true;
+    }
     const char* k = std::getenv(v);
     if (!k || !*k) {
         RAD_ERR("--api-key-env: %s is unset or empty; refusing to serve keyless under a "
@@ -551,7 +561,8 @@ bool parse_reasoning_effort_map(const char*, const char* v, Config* c, ParseCtx*
 }
 
 bool parse_reasoning_effort_budgets(const char*, const char* v, Config* c, ParseCtx*) {
-    const Json j = Json::parse(v, nullptr, false);
+    bool over = false, deep = false;
+    const Json j = Json::parse_container(v, &over, &deep);
     if (j.is_discarded() || !j.is_object()) {
         RAD_ERR("--reasoning-effort-budgets takes a JSON object");
         return false;
@@ -608,7 +619,8 @@ std::string reasoning_effort_budgets_json(const Config& c) {
 }
 
 bool parse_dry_breakers(const char*, const char* v, Config* c, ParseCtx*) {
-    const Json j = Json::parse(v, nullptr, false);
+    bool over = false, deep = false;
+    const Json j = Json::parse_container(v, &over, &deep);
     bool strings = j.is_array();
     if (strings) for (const auto& e : j) strings = strings && e.is_string();
     if (!strings) {
@@ -1535,7 +1547,9 @@ const std::vector<ConfigOpt>& config_opts() {
                 "                                    A key the request's own chat_template_kwargs names is the request's, and a\n"
                 "                                    request that says anything about thinking replaces enable_thinking and\n"
                 "                                    reasoning_effort here",
-                [](const char*, const char* v, Config* c, ParseCtx*) { return parse_template_kwargs(v, &c->chat_template_kwargs); },
+                [](const char*, const char* v, Config* c, ParseCtx* ctx) {
+                    return parse_template_kwargs(v, &c->chat_template_kwargs, ctx && ctx->dry_run);
+                },
                 [](const Config& c) { return joined(c.chat_template_kwargs, "="); }),
         opt_custom("--keep-token", "TOKEN",
                 "a control token chat replies keep as text instead of dropping (as\n"
@@ -1669,6 +1683,12 @@ const std::vector<ConfigOpt>& config_opts() {
                 &Config::kld_top, 0, kKldTopMax, "0 (the whole vocabulary)"),
         opt_str("--kld-out", "FILE", "the --kld-ref report as JSON, and every position's numbers in FILE.rows",
                 &Config::kld_out, "none"),
+        opt_str("--kld-progress", "FILE",
+                "--kld-ref starts FILE anew and writes a JSON line to it as each document's\n"
+                "                                    last position is scored (its KL sum, rows, top-1), and the document's\n"
+                "                                    per-position KL to FILE.kl: a watcher can stop a run early. The report\n"
+                "                                    is unchanged",
+                &Config::kld_progress, "none"),
         opt_str("--kld-lora", "NAME", "run --kld-record / --kld-ref through the --lora adapter NAME",
                 &Config::kld_lora, "none (the base)"),
         opt_str("--kld-lora-sources", "PREFIX",
@@ -1744,6 +1764,13 @@ const std::vector<ConfigOpt>& config_opts() {
                 "glm5next). A rank given few enough to hold them all in VRAM\n"
                 "streams none over its link. The ranks with the most take the\n"
                 "cards with the widest links. Empty (default): the even split", &Config::expert_split, "even"),
+        opt_str_enum("--per-card-budget", "MODE",
+                "under an uneven --expert-split on cards of different capacity,\n"
+                "                                    `on` sizes each card by its own memory: a larger card's surplus moves\n"
+                "                                    to its weights pool, so it keeps more experts resident. `off` (the\n"
+                "                                    default) keeps the smallest card's budget for every rank. Equal cards are\n"
+                "                                    unaffected either way",
+                &Config::per_card_budget, { "on", "off" }, "on or off"),
         opt_str("--weight-sidecar", "FILE",
                 "a second container whose entries replace the model container's\n"
                 "of the same name and logical shape, in another encoding\n"
@@ -1853,8 +1880,9 @@ void config_usage(const char* argv0) {
 
 /* Returns 0 on success, 1 for --help (caller exits 0), negative on a bad argument. An unknown flag
  * is an error, not a warning, since a mistyped budget flag changes the plan. */
-int config_parse(int argc, char** argv, Config* c) {
+int config_parse(int argc, char** argv, Config* c, bool dry_run) {
     ParseCtx ctx;
+    ctx.dry_run = dry_run;
     /* --help wins from anywhere on the line, even after an otherwise fatal argument. */
     for (int i = 1; i < argc; ++i)
         if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) return 1;
@@ -2014,6 +2042,10 @@ int config_parse(int argc, char** argv, Config* c) {
         RAD_ERR("--kld-out is the --kld-ref report");
         return RAD_E_INVAL;
     }
+    if (!c->kld_progress.empty() && c->kld_ref.empty()) {
+        RAD_ERR("--kld-progress follows a --kld-ref run");
+        return RAD_E_INVAL;
+    }
 
     /* ONE MODE A RUN. Each replaces serving with its own driver, so two given together would have
      * to pick one silently; --debug-graph returns before either runs. */
@@ -2049,7 +2081,7 @@ int config_parse(int argc, char** argv, Config* c) {
                     rank_given ? "--max-lora-rank" : "--lora-target-modules");
             return RAD_E_INVAL;
         }
-        if (!L.dir.empty()) {
+        if (!L.dir.empty() && !dry_run) {
             struct stat sb{};
             if (stat(L.dir.c_str(), &sb) != 0 || !S_ISDIR(sb.st_mode)) {
                 RAD_ERR("--lora-dir '%s' is not a directory", L.dir.c_str());

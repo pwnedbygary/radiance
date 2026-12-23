@@ -139,8 +139,8 @@ public:
     /* What this engine keeps pinned in host memory: its pools, its tables and its prefix cache's
      * host tier, as configured, and a prefill end's handoff pool as opened. */
     int64_t host_pinned_bytes() const {
-        return (((int64_t)cfg_.tp * (cfg_.host_pool_mib + cfg_.embedding_host_mib + cfg_.tower_host_mib) +
-                 cfg_.prefix_cache_mib) << 20) + handoff_host_bytes_;
+        return (((int64_t)cfg_.tp * (cfg_.host_pool_mib + cfg_.embedding_host_mib) +
+                 cfg_.tower_host_mib + cfg_.prefix_cache_mib) << 20) + handoff_host_bytes_;
     }
     void bringup_pause()  { if (bringup_lk_ && bringup_lk_->owns_lock()) bringup_lk_->unlock(); }
     void bringup_resume() { if (bringup_lk_ && !bringup_lk_->owns_lock()) bringup_lk_->lock(); }
@@ -975,6 +975,14 @@ private:
     RadEvent step_end_ = nullptr;
     /* The sampled ids' copy, ahead of the drafter's passes (collect_issue's `fence`). */
     RadEvent tok_end_ = nullptr;
+    /* Local completion events for unsynchronised prefill chunks (no sampled row, so collect_step
+     * does not wait on step_end_). Recorded on rank 0's stream and handed to Scheduler::
+     * step_finished(), which polls them non-blockingly so prefill_tps tracks real GPU completions
+     * and retires completed handles back here via reclaim_tps_events(). */
+    RadEvent prefill_ev_[Scheduler::kTpsPendingCap] = {};
+    RadEvent prefill_ev_free_[Scheduler::kTpsPendingCap] = {};
+    int      prefill_ev_free_n_ = 0;
+    void     reclaim_tps_events();
     /* Whether the ids may be read before the drafter's passes end: not in KL mode, whose scored
      * rows are read from the logits after collection, nor for an embedding program. */
     bool     early_ids_ = false;
@@ -1479,5 +1487,12 @@ private:
     void xstats_close();
     void rank_loop(int rank);
 };
+
+/* Run `fn` with active GPU steps paused on `cards` (for VMem remaps / unmaps from fleet code). */
+int run_with_card_pause(const std::vector<int>& cards, const std::function<int()>& fn);
+/* Run `fn` with active GPU steps paused on every active card (for process-wide KFD host pins / unpins). */
+int run_with_all_cards_pause(const std::function<int()>& fn);
+/* Run `fn` holding the per-card step gate on `cards` so concurrent VMem remaps wait for GPU copies. */
+int run_with_step_lock(const std::vector<int>& cards, const std::function<int()>& fn);
 
 }  /* namespace rad */

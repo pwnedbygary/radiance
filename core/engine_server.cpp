@@ -28,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -633,15 +634,24 @@ int Engine::run_server() {
         d.numbers  = rad_meta_geti(&meta_, "decision.d1set.numbers", 0) != 0;
         d.set_size = (int)rad_meta_geti(&meta_, "decision.d1set.set_size", 16);
         try {
-            const server::json sp = server::json::parse(std::string(rad_meta_gets(&meta_, "decision.d1set.specials", "[]")));
-            for (const server::json& t : sp)
-                if (t.is_string() && t.get<std::string>().size() > 1) d.specials.push_back(t.get<std::string>());
-            std::stable_sort(d.specials.begin(), d.specials.end(),
-                             [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
-            const server::json cal = server::json::parse(std::string(rad_meta_gets(&meta_, "decision.d1set.calibration", "{}")));
-            if (cal.contains("default")) d.default_temperature = cal["default"].get<double>();
-            if (cal.contains("temperatures")) d.temperatures = cal["temperatures"];
-            if (cal.contains("tables")) d.tables = cal["tables"];
+            bool over = false, deep = false;
+            const server::json sp = server::json::parse_container(
+                std::string(rad_meta_gets(&meta_, "decision.d1set.specials", "[]")), &over, &deep);
+            if (!over && !deep && sp.is_array()) {
+                for (const server::json& t : sp)
+                    if (t.is_string() && t.get<std::string>().size() > 1) d.specials.push_back(t.get<std::string>());
+                std::stable_sort(d.specials.begin(), d.specials.end(),
+                                 [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
+            }
+            over = deep = false;
+            const server::json cal = server::json::parse_container(
+                std::string(rad_meta_gets(&meta_, "decision.d1set.calibration", "{}")), &over, &deep);
+            if (!over && !deep && cal.is_object()) {
+                if (cal.contains("default") && cal["default"].is_number())
+                    d.default_temperature = cal["default"].get<double>();
+                if (cal.contains("temperatures")) d.temperatures = cal["temperatures"];
+                if (cal.contains("tables")) d.tables = cal["tables"];
+            }
         } catch (const std::exception& e) {
             RAD_WARN("d1set: decision.d1set.specials / calibration do not parse (%s)", e.what());
         }
@@ -716,6 +726,18 @@ int Engine::run_server() {
         o.gen_lora_merge = cfg_.lora.merge != LoraConfig::kMergeOff;
         if (!cfg_.lora.edit.empty()) o.gen_edit_loras = { { cfg_.lora.edit, cfg_.lora.edit_scale } };
         o.lora_load = [this](const std::string& n, const std::string& d, std::string* e) {
+            if (!cfg_.lora.dir.empty()) {
+                std::error_code ec;
+                const auto root = std::filesystem::canonical(cfg_.lora.dir, ec);
+                const auto target = std::filesystem::canonical(d, ec);
+                const auto rel = (!ec && !root.empty() && !target.empty())
+                                     ? target.lexically_relative(root) : std::filesystem::path();
+                if (ec || rel.empty() || rel.is_absolute() || *rel.begin() == "..") {
+                    if (e) *e = "lora_path must stay inside the configured lora directory";
+                    return (int)RAD_E_INVAL;
+                }
+                return lora_load(n, target.string(), e);
+            }
             return lora_load(n, d, e);
         };
         o.lora_unload = [this](const std::string& n, std::string* e, int* in_flight) {
@@ -736,6 +758,18 @@ int Engine::run_server() {
         };
         o.lora_names = [this] { return lora_names(); };
         o.lora_load = [this](const std::string& n, const std::string& d, std::string* e) {
+            if (!cfg_.lora.dir.empty()) {
+                std::error_code ec;
+                const auto root = std::filesystem::canonical(cfg_.lora.dir, ec);
+                const auto target = std::filesystem::canonical(d, ec);
+                const auto rel = (!ec && !root.empty() && !target.empty())
+                                     ? target.lexically_relative(root) : std::filesystem::path();
+                if (ec || rel.empty() || rel.is_absolute() || *rel.begin() == "..") {
+                    if (e) *e = "lora_path must stay inside the configured lora directory";
+                    return (int)RAD_E_INVAL;
+                }
+                return lora_load(n, target.string(), e);
+            }
             return lora_load(n, d, e);
         };
         o.lora_unload = [this](const std::string& n, std::string* e, int* in_flight) {
@@ -1217,7 +1251,7 @@ int Engine::run_server() {
             RAD_TRY(image_bridge.aux.init(aux_vocab_));
             image_bridge.has_aux = true;
         }
-        in.samplers = gd.train_steps > 0 ? gd.samplers : 0;
+        in.samplers = gd.samplers;
         in.default_sampler = gd.default_sampler;
         in.default_scheduler = gd.default_scheduler;
         in.chunk_tokens = gd.chunk_tokens;
@@ -1295,6 +1329,8 @@ int Engine::run_server() {
         in.ref_max = ad.ref_max;
         in.ref_pad_left = ad.ref_pad_left != 0;
         in.split_words = ad.split_words;
+        in.voices = pg.agen_str.voices;
+        in.voice_free = pg.audio_voice_free != 0;
         in.kind = pg.audio_kind == RAD_AUDIO_MUSIC    ? "music"
                   : pg.audio_kind == RAD_AUDIO_SPEECH ? "speech"
                                                       : "";
@@ -1389,6 +1425,8 @@ int Engine::run_server() {
         in.frames_tail = vd.frames_tail;
         in.min_chunks = vd.min_chunks;
         in.max_chunks = vd.max_chunks;
+        in.max_long_chunks = pg.video_long.max_long_chunks;
+        in.keyframes_with_refs = pg.video_long.keyframes_with_refs != 0;
         in.size_multiple = vd.size_multiple;
         in.min_side = vd.min_side;
         in.max_area = vd.max_area;
